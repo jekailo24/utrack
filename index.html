@@ -486,8 +486,8 @@
         <div class="stats-row">
           <div class="stat-card"><div class="stat-label">Market Cap</div><div class="stat-value" id="statMarketCap">-</div></div>
           <div class="stat-card"><div class="stat-label">24h Volume</div><div class="stat-value" id="statVolume">-</div></div>
-          <div class="stat-card"><div class="stat-label">24h High</div><div class="stat-value" id="statHigh">-</div></div>
-          <div class="stat-card"><div class="stat-label">24h Low</div><div class="stat-value" id="statLow">-</div></div>
+          <div class="stat-card"><div class="stat-label">24h VWAP</div><div class="stat-value" id="statHigh">-</div></div>
+          <div class="stat-card"><div class="stat-label">Supply</div><div class="stat-value" id="statLow">-</div></div>
         </div>
       </div>
     </div>
@@ -532,17 +532,23 @@
   </section>
 
   <script>
-    const API = 'https://api.coingecko.com/api/v3';
+    const API = 'https://api.coincap.io/v2';
     let allCoins = [];
     let selectedCoinId = 'bitcoin';
     let selectedDays = 7;
     let chart = null;
     let btcPrice = 0;
+    let chartAbortController = null;
     let favorites = JSON.parse(localStorage.getItem('cryptoFavorites') || '[]');
     let portfolio = JSON.parse(localStorage.getItem('cryptoPortfolio') || '[]');
     let priceAlerts = JSON.parse(localStorage.getItem('priceAlerts') || '[]');
 
+    function coinIcon(symbol) {
+      return `https://assets.coincap.io/assets/icons/${symbol.toLowerCase()}@2x.png`;
+    }
+
     function formatPrice(price) {
+      price = parseFloat(price);
       if (!price || isNaN(price)) return '$0';
       if (price < 0.01) return '$' + price.toFixed(6);
       if (price < 1) return '$' + price.toFixed(4);
@@ -551,6 +557,7 @@
     }
 
     function formatLarge(num) {
+      num = parseFloat(num);
       if (!num || isNaN(num)) return '$0';
       if (num >= 1e12) return '$' + (num / 1e12).toFixed(2) + 'T';
       if (num >= 1e9) return '$' + (num / 1e9).toFixed(2) + 'B';
@@ -560,22 +567,29 @@
 
     async function loadCoins() {
       try {
-        const response = await fetch(`${API}/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&page=1&sparkline=false`);
-        allCoins = await response.json();
+        const response = await fetch(`${API}/assets?limit=100`);
+        const json = await response.json();
+        allCoins = json.data.map(c => ({
+          id: c.id,
+          name: c.name,
+          symbol: c.symbol,
+          image: coinIcon(c.symbol),
+          current_price: parseFloat(c.priceUsd),
+          price_change_percentage_24h: parseFloat(c.changePercent24Hr),
+          market_cap: parseFloat(c.marketCapUsd),
+          total_volume: parseFloat(c.volumeUsd24Hr),
+          vwap24Hr: c.vwap24Hr,
+          supply: c.supply,
+        }));
         renderCoinList();
         updatePortfolioSelect();
         updatePortfolioValues();
         checkPriceAlerts();
         document.getElementById('lastUpdated').textContent = `Updated: ${new Date().toLocaleTimeString()}`;
-        
         const btcCoin = allCoins.find(c => c.id === 'bitcoin');
         if (btcCoin) btcPrice = btcCoin.current_price;
-        
-        // Initial load for Bitcoin
-        if (selectedCoinId === 'bitcoin') {
-          await updateChart();
-          await updateStats();
-        }
+        await updateChart();
+        await updateStats();
       } catch (error) {
         console.error('Error loading coins:', error);
         document.getElementById('cryptoList').innerHTML = '<div class="loading">Error loading coins. Please refresh.</div>';
@@ -585,25 +599,20 @@
     function renderCoinList() {
       const container = document.getElementById('cryptoList');
       const searchTerm = document.getElementById('searchInput').value.toLowerCase();
-      
-      let filteredCoins = allCoins;
+      let filtered = allCoins;
       if (searchTerm) {
-        filteredCoins = allCoins.filter(coin => 
-          coin.name.toLowerCase().includes(searchTerm) || 
-          coin.symbol.toLowerCase().includes(searchTerm)
+        filtered = allCoins.filter(c =>
+          c.name.toLowerCase().includes(searchTerm) ||
+          c.symbol.toLowerCase().includes(searchTerm)
         );
       }
-      
-      const sortedCoins = [...filteredCoins].sort((a, b) => {
-        const aFav = favorites.includes(a.id) ? 1 : 0;
-        const bFav = favorites.includes(b.id) ? 1 : 0;
-        return bFav - aFav;
+      const sorted = [...filtered].sort((a, b) => {
+        return (favorites.includes(b.id) ? 1 : 0) - (favorites.includes(a.id) ? 1 : 0);
       });
-      
-      container.innerHTML = sortedCoins.map(coin => `
+      container.innerHTML = sorted.map(coin => `
         <div class="crypto-item ${coin.id === selectedCoinId ? 'selected' : ''}" onclick="selectCoin('${coin.id}')">
           <i class="fas fa-star favorite-star ${favorites.includes(coin.id) ? 'active' : ''}" data-id="${coin.id}" onclick="event.stopPropagation(); toggleFavorite('${coin.id}')"></i>
-          <img src="${coin.image}" alt="${coin.name}">
+          <img src="${coin.image}" alt="${coin.name}" onerror="this.style.visibility='hidden'">
           <div class="crypto-item-info">
             <div class="crypto-item-name">${coin.name}</div>
             <div class="crypto-item-symbol">${coin.symbol.toUpperCase()}</div>
@@ -629,80 +638,68 @@
     };
 
     window.selectCoin = async function(coinId) {
-      console.log('Selecting coin:', coinId);
       selectedCoinId = coinId;
       renderCoinList();
-      
-      // Update chart title
       const coin = allCoins.find(c => c.id === coinId);
       if (coin) {
         document.getElementById('chartTitle').innerHTML = `
-          <img src="${coin.image}" style="width:24px;height:24px;border-radius:50%;">
+          <img src="${coin.image}" style="width:24px;height:24px;border-radius:50%;" onerror="this.style.visibility='hidden'">
           <span>${coin.name} (${coin.symbol.toUpperCase()})</span>
         `;
       }
-      
-      // Fetch new chart data
       await updateChart();
       await updateStats();
     };
 
     async function updateChart() {
-      if (!selectedCoinId) {
-        console.log('No coin selected');
-        return;
-      }
-      
-      console.log(`Updating chart for ${selectedCoinId} with ${selectedDays} days`);
-      
+      if (!selectedCoinId) return;
+
+      // Cancel any previous in-flight request to prevent race conditions
+      if (chartAbortController) chartAbortController.abort();
+      chartAbortController = new AbortController();
+      const signal = chartAbortController.signal;
+
       try {
-        const url = `${API}/coins/${selectedCoinId}/market_chart?vs_currency=usd&days=${selectedDays}`;
-        console.log('Fetching:', url);
-        const response = await fetch(url);
-        const data = await response.json();
-        
-        if (!data.prices || data.prices.length === 0) {
-          console.log('No price data received');
-          return;
+        const now = Date.now();
+        const start = now - selectedDays * 86400000;
+        // Pick interval based on duration: hourly for ≤7d, 6-hourly for ≤90d, daily for 1Y
+        const interval = selectedDays <= 7 ? 'h1' : selectedDays <= 90 ? 'h6' : 'd1';
+        const url = `${API}/assets/${selectedCoinId}/history?interval=${interval}&start=${start}&end=${now}`;
+
+        const response = await fetch(url, { signal });
+        if (signal.aborted) return;
+        const json = await response.json();
+
+        const raw = json.data;
+        if (!raw || raw.length === 0) return;
+
+        // Sample down to max 150 points for performance
+        let pts = raw;
+        if (pts.length > 150) {
+          const step = Math.ceil(pts.length / 150);
+          pts = pts.filter((_, i) => i % step === 0);
         }
-        
-        console.log(`Received ${data.prices.length} price points`);
-        
-        // Sample data for better performance
-        let prices = data.prices;
-        const maxPoints = 100;
-        if (prices.length > maxPoints) {
-          const step = Math.ceil(prices.length / maxPoints);
-          prices = prices.filter((_, i) => i % step === 0);
-        }
-        
-        const labels = prices.map(p => {
-          const date = new Date(p[0]);
-          if (selectedDays === 7) return date.toLocaleDateString('en-US', { weekday: 'short' });
-          if (selectedDays === 30) return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-          if (selectedDays === 90) return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-          return date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+
+        const labels = pts.map(p => {
+          const d = new Date(p.time);
+          if (selectedDays <= 7)  return d.toLocaleDateString('en-US', { weekday: 'short', hour: 'numeric' });
+          if (selectedDays <= 90) return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+          return d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
         });
-        
-        const values = prices.map(p => p[1]);
-        const ctx = document.getElementById('priceChart').getContext('2d');
-        
-        // Destroy old chart
-        if (chart) {
-          chart.destroy();
-          chart = null;
-        }
-        
-        // Create gradient
+        const values = pts.map(p => parseFloat(p.priceUsd));
+
+        const canvas = document.getElementById('priceChart');
+        if (chart) { chart.destroy(); chart = null; }
+
+        const ctx = canvas.getContext('2d');
         const gradient = ctx.createLinearGradient(0, 0, 0, 400);
         gradient.addColorStop(0, 'rgba(255,255,255,0.2)');
         gradient.addColorStop(1, 'rgba(255,255,255,0)');
-        
-        // Create new chart
+
         chart = new Chart(ctx, {
           type: 'line',
           data: {
-            labels: labels,
+            labels,
             datasets: [{
               label: 'Price (USD)',
               data: values,
@@ -719,51 +716,33 @@
             responsive: true,
             maintainAspectRatio: false,
             plugins: {
-              tooltip: { 
-                callbacks: { 
-                  label: (ctx) => formatPrice(ctx.raw) 
-                } 
-              },
-              legend: { 
-                labels: { color: '#888' } 
-              }
+              tooltip: { callbacks: { label: c => formatPrice(c.raw) } },
+              legend: { labels: { color: '#888' } }
             },
             scales: {
-              x: { 
-                ticks: { color: '#666', maxRotation: 45 }, 
-                grid: { color: 'rgba(255,255,255,0.05)' } 
-              },
-              y: { 
-                ticks: { 
-                  color: '#666', 
-                  callback: v => formatPrice(v) 
-                }, 
-                grid: { color: 'rgba(255,255,255,0.05)' } 
-              }
+              x: { ticks: { color: '#666', maxRotation: 45 }, grid: { color: 'rgba(255,255,255,0.05)' } },
+              y: { ticks: { color: '#666', callback: v => formatPrice(v) }, grid: { color: 'rgba(255,255,255,0.05)' } }
             }
           }
         });
-        
-        console.log('Chart updated successfully');
-        
+
       } catch (error) {
+        if (error.name === 'AbortError') return;
         console.error('Error updating chart:', error);
       }
     }
 
     async function updateStats() {
       if (!selectedCoinId) return;
-      
       try {
-        const response = await fetch(`${API}/coins/${selectedCoinId}?localization=false&tickers=false&community_data=false&developer_data=false`);
-        const data = await response.json();
-        
-        if (data.market_data) {
-          document.getElementById('statMarketCap').textContent = formatLarge(data.market_data.market_cap?.usd);
-          document.getElementById('statVolume').textContent = formatLarge(data.market_data.total_volume?.usd);
-          document.getElementById('statHigh').textContent = formatPrice(data.market_data.high_24h?.usd);
-          document.getElementById('statLow').textContent = formatPrice(data.market_data.low_24h?.usd);
-        }
+        const response = await fetch(`${API}/assets/${selectedCoinId}`);
+        const json = await response.json();
+        const d = json.data;
+        if (!d) return;
+        document.getElementById('statMarketCap').textContent = formatLarge(d.marketCapUsd);
+        document.getElementById('statVolume').textContent = formatLarge(d.volumeUsd24Hr);
+        document.getElementById('statHigh').textContent = formatPrice(d.vwap24Hr);
+        document.getElementById('statLow').textContent = formatLarge(d.supply);
       } catch (error) {
         console.error('Error updating stats:', error);
       }
@@ -927,7 +906,6 @@
         document.querySelectorAll('.time-btn').forEach(b => b.classList.remove('active'));
         this.classList.add('active');
         selectedDays = parseInt(this.dataset.days);
-        console.log(`Time frame changed to ${selectedDays} days`);
         await updateChart();
       });
     });
